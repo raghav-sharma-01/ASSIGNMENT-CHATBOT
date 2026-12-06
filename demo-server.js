@@ -65,8 +65,64 @@ app.post('/api/documents', (req, res) => { const d = { _id: randomUUID(), title:
 app.delete('/api/documents/:id', (req, res) => { const i = documents.findIndex(x => x._id === req.params.id); if (i >= 0) documents.splice(i, 1); res.json({ ok: true }); });
 app.post('/api/import/preview', (req, res) => res.json({ rows: [], skipped: [], summary: { total: 0, importable: 0, skipped: 0, fixed: 0 } }));
 app.post('/api/import/commit', (req, res) => res.json({ imported: 0 }));
-app.post('/api/chat', (req, res) => res.json({ answer: `Demo workspace: ${candidates.length} candidates across ${jobs.length} roles.`, sources: [], proposals: [] }));
-app.post('/api/actions/:id/:decision', (req, res) => { const a = actions.get(req.params.id); if (a) a.status = req.params.decision === 'confirm' ? 'confirmed' : 'rejected'; res.json(a || { ok: true }); });
+function stageLabel(stage) { return stage[0].toUpperCase() + stage.slice(1); }
+app.post('/api/chat', (req, res) => {
+  const question = String(req.body?.message || '').trim();
+  if (!question) return res.status(400).json({ error: 'Type a question.' });
+  const q = question.toLowerCase();
+  const candidate = candidates.find(c => q.includes(c.email.toLowerCase()) || c.name.split(' ').some(part => part.length > 2 && q.includes(part.toLowerCase())));
+  const change = question.match(/(?:move|advance|change)\s+(?:candidate\s+)?(.+?)\s+(?:to|into)\s+(applied|screening|interview|offer|hired|rejected)(?:\s+stage)?[?.!\s]*$/i);
+  if (change) {
+    const targetName = change[1].trim().toLowerCase();
+    const target = candidates.find(c => c.name.toLowerCase() === targetName || c.email.toLowerCase() === targetName);
+    if (!target) return res.json({ answer: `I couldn't find a sample candidate named ${change[1].trim()}.`, sources: [], proposals: [] });
+    const id = randomUUID();
+    const proposal = { id, candidate_id: target._id, candidate: target.name, field: 'stage', old_value: target.stage, new_value: change[2].toLowerCase(), reason: question, status: 'pending' };
+    actions.set(id, proposal);
+    return res.json({ answer: `I can move ${target.name} from ${stageLabel(target.stage)} to ${stageLabel(proposal.new_value)}. Confirm to apply this demo change.`, sources: [], proposals: [proposal] });
+  }
+  if (candidate) {
+    if (/skill|technology|tech stack|know|proficien/.test(q)) return res.json({ answer: `${candidate.name}'s skills are ${candidate.skills}.`, sources: [], proposals: [] });
+    if (/notice|join|available/.test(q)) return res.json({ answer: `${candidate.name} has a ${candidate.notice_period_days}-day notice period${candidate.notice_period_days <= 30 ? ' and can join within 30 days' : ''}.`, sources: [], proposals: [] });
+    if (/stage|status|pipeline/.test(q)) return res.json({ answer: `${candidate.name} is at the ${stageLabel(candidate.stage)} stage for ${candidate.job?.title || 'an unassigned role'}.`, sources: [], proposals: [] });
+    if (/role|job|position/.test(q)) return res.json({ answer: `${candidate.name} is associated with the ${candidate.job?.title || 'unassigned'} role.`, sources: [], proposals: [] });
+    return res.json({ answer: `${candidate.name} is a ${candidate.job?.title || 'candidate'} in ${stageLabel(candidate.stage)}. Skills: ${candidate.skills}. Location: ${candidate.location}. Notice period: ${candidate.notice_period_days} days.`, sources: [], proposals: [] });
+  }
+  if (/who can join soon|available soon|join soon|notice period|immediate join/.test(q)) {
+    const available = candidates.filter(c => c.notice_period_days <= 30).sort((a, b) => a.notice_period_days - b.notice_period_days);
+    return res.json({ answer: `Candidates available within 30 days: ${available.map(c => `${c.name} (${c.notice_period_days} days)`).join(', ')}.`, sources: [], proposals: [] });
+  }
+  const matchedStage = stages.find(s => q.includes(s));
+  if (matchedStage && /who|list|candidate|how many|count/.test(q)) {
+    const matches = candidates.filter(c => c.stage === matchedStage);
+    const answer = /who|list/.test(q) ? `${matches.length} candidates are in ${stageLabel(matchedStage)}: ${matches.map(c => c.name).join(', ')}.` : `There are ${matches.length} candidates in ${stageLabel(matchedStage)}.`;
+    return res.json({ answer, sources: [], proposals: [] });
+  }
+  const matchedJob = jobs.find(j => q.includes(j.title.toLowerCase()));
+  if (matchedJob) {
+    const matches = candidates.filter(c => c.job?._id === matchedJob._id);
+    return res.json({ answer: `${matchedJob.title} has ${matches.length} sample candidates: ${matches.map(c => `${c.name} (${stageLabel(c.stage)})`).join(', ') || 'none'}.`, sources: [], proposals: [] });
+  }
+  const skillMatches = candidates.filter(c => c.skills.toLowerCase().split(/[,/ ]+/).some(skill => skill.length > 2 && q.includes(skill)));
+  if (skillMatches.length) return res.json({ answer: `Matching candidates: ${skillMatches.map(c => `${c.name} (${c.skills})`).join('; ')}.`, sources: [], proposals: [] });
+  if (/pipeline|overview|how many candidates|total candidates/.test(q)) {
+    const counts = Object.fromEntries(stages.map(s => [stageLabel(s), candidates.filter(c => c.stage === s).length]));
+    return res.json({ answer: `There are ${candidates.length} candidates across ${jobs.length} roles. Pipeline: ${Object.entries(counts).filter(([, count]) => count).map(([stage, count]) => `${stage}: ${count}`).join(', ')}.`, sources: [], proposals: [] });
+  }
+  if (/open roles|job openings|how many roles/.test(q)) return res.json({ answer: `${jobs.filter(j => j.is_open).length} roles are open: ${jobs.filter(j => j.is_open).map(j => j.title).join(', ')}.`, sources: [], proposals: [] });
+  const policy = documents.find(d => d.chunks.some(chunk => chunk.toLowerCase().split(/\W+/).some(word => word.length > 3 && q.includes(word))));
+  if (policy && /policy|notice|approval|process|joining|offer|hiring/.test(q)) return res.json({ answer: `${policy.title}: ${policy.content}`, sources: [], proposals: [] });
+  return res.json({ answer: "I couldn't find that in the sample hiring data. Ask about a candidate, skill, role, pipeline stage, notice period, or hiring policy.", sources: [], proposals: [] });
+});
+app.post('/api/actions/:id/:decision', (req, res) => {
+  const action = actions.get(req.params.id);
+  if (!action) return res.status(404).json({ error: 'Proposal not found.' });
+  if (action.status !== 'pending') return res.status(409).json({ error: `Already ${action.status}.` });
+  const candidate = candidates.find(c => c._id === action.candidate_id);
+  if (req.params.decision === 'confirm' && candidate) { candidate[action.field] = action.new_value; candidate.updatedAt = new Date().toISOString(); action.status = 'confirmed'; }
+  else action.status = 'rejected';
+  res.json(action);
+});
 app.get('*', (req, res) => res.sendFile(path.join(root, 'public', 'index.html')));
 app.use((err, req, res, next) => { console.error(err); res.status(500).json({ error: 'Demo server error.' }); });
 const port = Number(process.env.PORT || 3000);
