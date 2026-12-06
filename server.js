@@ -10,6 +10,10 @@ import pdf from 'pdf-parse/lib/pdf-parse.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+if (process.env.DEMO_MODE === 'true') {
+  await import('./demo-server.js');
+} else {
+
 const root = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 const stages = ['applied','screening','interview','offer','hired','rejected'];
@@ -133,3 +137,4 @@ async function seed(){if(await User.countDocuments())return;for(const[username,r
 app.get('*',(q,s)=>s.sendFile(path.join(root,'public','index.html')));
 app.use((e,q,s,n)=>{console.error(e);s.status(500).json({error:'The server could not complete that request.'});});
 const port=Number(process.env.PORT||3000);mongoose.connect(process.env.MONGODB_URI||'mongodb://127.0.0.1:27017/hiring_copilot').then(async()=>{await seed();app.listen(port,()=>console.log(`Hiring Copilot listening at http://localhost:${port}`));}).catch(e=>{console.error('MongoDB connection failed:',e.message);process.exit(1);});
+}
